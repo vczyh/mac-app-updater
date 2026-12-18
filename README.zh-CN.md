@@ -8,7 +8,7 @@ MacAppUpdater 为 macOS 15 及以上、可由当前用户写入的独立发行 A
 
 ## 接入
 
-在宿主的 Package.swift 中添加依赖 `.package(url: "https://github.com/vczyh/mac-app-updater.git", from: "0.1.0")`，并在 App target 依赖中添加 `.product(name: "MacAppUpdater", package: "mac-app-updater")`。在 Info.plist 配置以下字段。
+在宿主的 Package.swift 中添加依赖 `.package(url: "https://github.com/vczyh/mac-app-updater.git", from: "0.2.0")`，并在 App target 依赖中添加 `.product(name: "MacAppUpdater", package: "mac-app-updater")`。在 Info.plist 配置以下字段。
 
 | 字段 | 用途 |
 | --- | --- |
@@ -73,7 +73,7 @@ swift scripts/sign-macos-update.swift Sample-1.0.1-darwin-arm64.zip 1.0.1 2 arm6
 
 ### 自定义发布命名
 
-以下配置适用于 v0.1.0 之后的本地源码。每个参数都可单独省略，也可以填写固定名称或模板。本地示例的 `directory` 为目录的文件 URL。
+以下配置从 v0.2.0 起可用。每个参数都可单独省略，也可以填写固定名称或模板。本地示例的 `directory` 为目录的文件 URL。
 
 ```swift
 let github = GitHubReleaseSource(
@@ -112,6 +112,12 @@ let local = LocalDirectorySource(
 4. 临时通信无需信号文件。下载包、锁、升级事务、失败记录和未完成的备份存于磁盘。如果断电且新版完全无法执行，需要手动恢复旧应用。
 
 回滚后，自动检查会跳过失败的版本和构建号组合。手动检查可确认重试。相同版本的新构建仍可推荐。回滚只恢复 App，宿主负责保持用户数据兼容。
+
+### 备份保留与清理
+
+App 升级成功后，更新器立即删除本次事务的备份，再尝试获取一次升级锁并清理历史备份。锁被占用或已有其他事务日志时，等下次升级成功再尝试。普通启动、回滚和单独修复不会触发这次扫描。
+
+仅清理由 UUID 命名且创建时间、最后修改时间均早于七天前的目录。目录内必须只有一个 App，产品名、Bundle ID 和可执行文件必须匹配。旧备份可以没有 Helper。遇到检查路径含符号链接、目录中有其他文件或备份无法识别时会跳过。历史清理失败不会影响已完成的升级。
 
 ## 测试
 

@@ -217,7 +217,10 @@ package struct UpdateFiles: Sendable {
         try JSONEncoder().encode(transaction).write(to: journal, options: .atomic)
     }
 
-    package func complete(_ job: UpdateTransaction) throws {
+    package func complete(_ job: UpdateTransaction, now: Date = Date()) throws {
+        guard try transaction().token == job.token else {
+            throw UpdateFailure("The installation transaction has changed.")
+        }
         if job.replacesApp {
             try clearDownload()
             if let failure {
@@ -229,6 +232,9 @@ package struct UpdateFiles: Sendable {
             try? FileManager.default.removeItem(at: directory.appendingPathComponent(job.token.uuidString))
         }
         try FileManager.default.removeItem(at: journal)
+        if job.replacesApp {
+            pruneBackups(excluding: job.token, now: now)
+        }
     }
 
     package func clearDownload() throws {

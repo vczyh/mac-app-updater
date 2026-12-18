@@ -350,7 +350,9 @@ public final class AppUpdater {
         do {
             try files.record(attempt)
             try await afterInstall()
-            try files.complete(job)
+            try await Task.detached(priority: .utility) { [files] in
+                try files.complete(job)
+            }.value
             status = job.replacesApp ? "\(versionLabel) installed." : "Repair completed."
             action = nil
             if !job.replacesApp, case .ready(let release) = try? await localState(),
@@ -359,7 +361,9 @@ public final class AppUpdater {
             }
         } catch {
             attempt.error = error.localizedDescription
-            try? files.record(attempt)
+            if (try? files.transaction().token) == job.token {
+                try? files.record(attempt)
+            }
             showRecovery(error.localizedDescription)
         }
     }
