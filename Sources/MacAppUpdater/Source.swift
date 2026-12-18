@@ -6,20 +6,40 @@ public typealias UpdateFailure = MacAppUpdaterCore.UpdateFailure
 
 public protocol UpdateSource: Sendable {
     func descriptorURL() throws -> URL
+    func descriptorURL(product: String) throws -> URL
     func archiveURL(for release: AppRelease, product: String) throws -> URL
+}
+
+public extension UpdateSource {
+    // Existing custom sources can keep implementing only descriptorURL().
+    func descriptorURL(product: String) throws -> URL { try descriptorURL() }
 }
 
 public struct GitHubReleaseSource: UpdateSource {
     private let repository: String
+    private let naming: UpdateNaming
+    private let tag: String
 
-    public init(repository: String) { self.repository = repository }
+    /// The descriptor can use {product}, {os} and {arch}. The tag and archive
+    /// can also use {version} and {build} from the verified descriptor.
+    public init(repository: String, descriptor: String = "update-{os}-{arch}.json",
+                tag: String = "v{version}", archive: String = "{product}-{version}-{os}-{arch}.zip") {
+        self.repository = repository
+        self.naming = UpdateNaming(descriptor: descriptor, archive: archive)
+        self.tag = tag
+    }
 
-    public func descriptorURL() throws -> URL {
-        try url("latest/download/\(AppRelease.descriptorFilename)")
+    public func descriptorURL() throws -> URL { try descriptorURL(product: "") }
+
+    public func descriptorURL(product: String) throws -> URL {
+        try url("latest/download").appendingPathComponent(naming.descriptorName(product: product), isDirectory: false)
     }
 
     public func archiveURL(for release: AppRelease, product: String) throws -> URL {
-        try url("download/v\(release.version)/\(release.filename(product: product))")
+        let ref = try UpdateNaming.tag(tag, for: release, product: product)
+        let name = try naming.archiveName(for: release, product: product)
+        return try url("download").appendingPathComponent(ref, isDirectory: true)
+            .appendingPathComponent(name, isDirectory: false)
     }
 
     private func url(_ path: String) throws -> URL {
@@ -52,14 +72,23 @@ extension AppUpdater {
 public struct LocalDirectorySource: UpdateSource {
     public let directory: URL
 
-    public init(directory: URL) { self.directory = directory }
+    private let naming: UpdateNaming
 
-    public func descriptorURL() throws -> URL {
-        try file(AppRelease.descriptorFilename)
+    /// File templates are relative to the same directory. No release tag is needed.
+    public init(directory: URL, descriptor: String = "update-{os}-{arch}.json",
+                archive: String = "{product}-{version}-{os}-{arch}.zip") {
+        self.directory = directory
+        self.naming = UpdateNaming(descriptor: descriptor, archive: archive)
+    }
+
+    public func descriptorURL() throws -> URL { try descriptorURL(product: "") }
+
+    public func descriptorURL(product: String) throws -> URL {
+        try file(naming.descriptorName(product: product))
     }
 
     public func archiveURL(for release: AppRelease, product: String) throws -> URL {
-        try file(release.filename(product: product))
+        try file(naming.archiveName(for: release, product: product))
     }
 
     private func file(_ name: String) throws -> URL {
@@ -79,9 +108,9 @@ public struct LocalDirectorySource: UpdateSource {
         }
     }
 
-    func descriptorData() async throws -> Data {
+    func descriptorData(product: String = "") async throws -> Data {
         try await Task.detached(priority: .userInitiated) {
-            let url = try descriptorURL()
+            let url = try descriptorURL(product: product)
             try Self.checkFile(url)
             return try Data(contentsOf: url)
         }.value

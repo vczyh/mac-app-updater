@@ -243,9 +243,9 @@ public final class AppUpdater {
         status = "Checking for updates…"
         let data: Data
         if let local = source as? LocalDirectorySource {
-            data = try await local.descriptorData()
+            data = try await local.descriptorData(product: files.host.name)
         } else {
-            let url = try source.descriptorURL()
+            let url = try source.descriptorURL(product: files.host.name)
             let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
             let result = try await URLSession.shared.data(for: request)
             try verifyResponse(result.1)

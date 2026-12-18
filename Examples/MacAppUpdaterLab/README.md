@@ -13,7 +13,7 @@ Each build resets the app in `dist` to 1.0.0 (1) and creates a signed descriptor
 
 Select **检查更新** (Check for updates), download the update, and restart to install it. To test rollback, enable **模拟新版启动失败** (Simulate launch failure) before restarting. After rollback, check manually and confirm a retry.
 
-Run `python3 lab.py test` with the original 1.0.0 app in `dist`. Rebuild first if you already upgraded it. The test launches the app in two temporary home directories and checks successful installation, rollback after early exit, suppression of the failed build, transaction cleanup, and source file integrity. It requires no online service.
+Run `python3 lab.py test` with the original 1.0.0 app in `dist`. Rebuild first if you already upgraded it. The test launches the app in three temporary home directories and checks installation with default and custom file names, rollback after early exit, suppression of the failed build, transaction cleanup, and source file integrity. It requires no online service.
 
 ## Reuse a test signing key
 

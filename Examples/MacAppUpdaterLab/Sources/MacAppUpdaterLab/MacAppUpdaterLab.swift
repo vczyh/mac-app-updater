@@ -8,7 +8,12 @@ struct MacAppUpdaterLab: App {
 
     init() {
         AppUpdater.prepareForLaunch()
-        updater = AppUpdater(source: LocalDirectorySource(directory: Self.releases))
+        let custom = ProcessInfo.processInfo.environment["LAB_SCENARIO"] == "custom"
+        let source = custom
+            ? LocalDirectorySource(directory: Self.releases, descriptor: "{product}-{arch}.json",
+                                   archive: "bundle-{version}-{build}.zip")
+            : LocalDirectorySource(directory: Self.releases)
+        updater = AppUpdater(source: source)
         updater.automatic = false
     }
 

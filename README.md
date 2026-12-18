@@ -63,7 +63,7 @@ Use Swift Observation to display `action`, `busy`, `status`, `downloadedBytes`, 
 
 ## Publish a release
 
-The GitHub source reads `update-darwin-<arch>.json` from the latest release and fetches `<product>-<version>-darwin-<arch>.zip` from tag `v<version>`. Place `<product>.app` at the root of the ZIP. Use `arm64` or `amd64` for the architecture.
+By default, the GitHub source reads `update-darwin-<arch>.json` from the latest release and fetches `<product>-<version>-darwin-<arch>.zip` from tag `v<version>`. Place `<product>.app` at the root of the ZIP. Use `arm64` or `amd64` for the architecture.
 
 The descriptor contains Base64 strings named `payload` and `signature`. Sign the original payload bytes with Ed25519. The JSON payload contains strings `version`, `build`, `os`, and `arch`, integers `minimumOS` and `bytes`, and a Base64 SHA-256 `digest`. Use a separate key pair per product. Installation also checks the app's code signature and identity.
 
@@ -72,6 +72,37 @@ The [signing script](scripts/sign-macos-update.swift) reads matching `APP_UPDATE
 ```sh
 swift scripts/sign-macos-update.swift Sample-1.0.1-darwin-arm64.zip 1.0.1 2 arm64 update-darwin-arm64.json
 ```
+
+### Customize release names
+
+The following options are available in the local source tree after v0.1.0. Each argument is optional. Use a literal name or a template. For the local example, set `directory` to a file URL.
+
+```swift
+let github = GitHubReleaseSource(
+    repository: "owner/releases",
+    descriptor: "{product}-{arch}.json",
+    tag: "release-{version}-{build}",
+    archive: "{product}-{version}.zip"
+)
+
+let local = LocalDirectorySource(
+    directory: directory,
+    descriptor: "update.json",
+    archive: "{product}.zip"
+)
+```
+
+| Argument | Default | Available placeholders |
+| --- | --- | --- |
+| `descriptor` | `update-{os}-{arch}.json` | `{product}`, `{os}`, `{arch}` |
+| `tag` (GitHub only) | `v{version}` | All five |
+| `archive` | `{product}-{version}-{os}-{arch}.zip` | All five including `{version}` and `{build}` |
+
+For Sample on Apple silicon, the GitHub example looks up `Sample-arm64.json` on the latest release. If the verified descriptor specifies 1.0.1 build 2, it downloads `Sample-1.0.1.zip` from tag `release-1.0.1-2`. The local example reads `update.json` and `Sample.zip` from the same directory. Both ZIPs must still contain `Sample.app`.
+
+The updater supplies the host product name automatically. When resolving URLs directly, use `descriptorURL(product:)` if the template uses `{product}`. Version and build are only known after reading the descriptor. The source rejects unknown or unavailable placeholders, unmatched braces, empty names, and path separators when resolving a URL. Tags must be single Git ref components. Use `{arch}` to distinguish architecture-specific assets in the same release.
+
+Templates change lookup only. Publish assets under matching names and keep the previous names available while older clients still rely on them. The signed payload and local cache layout are unchanged. Existing custom sources can keep implementing `descriptorURL()`.
 
 ## Launch checks and recovery
 

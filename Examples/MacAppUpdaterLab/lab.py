@@ -104,6 +104,11 @@ def test(mode):
         home = Path(tmp).resolve()
         folder = home / "Applications"
         shutil.copytree(DIST, folder)
+        releases = folder / "Releases"
+        if mode == "custom":
+            (releases / f"update-darwin-{ARCH}.json").rename(releases / f"MacAppUpdaterLab-{ARCH}.json")
+            (releases / f"MacAppUpdaterLab-1.0.1-darwin-{ARCH}.zip").rename(releases / "bundle-1.0.1-2.zip")
+        originals = {item.name: item.read_bytes() for item in releases.iterdir()}
         bundle = folder / "MacAppUpdaterLab.app"
         plist = bundle / "Contents/Info.plist"
         storage = plistlib.loads(plist.read_bytes())["MacAppUpdaterStorageName"]
@@ -132,8 +137,7 @@ def test(mode):
         assert (info["CFBundleShortVersionString"], info["CFBundleVersion"]) == expected
         assert not (updates / "transaction.json").exists()
         assert not any(path.is_dir() for path in updates.iterdir())
-        for item in (DIST / "Releases").iterdir():
-            assert item.read_bytes() == (folder / "Releases" / item.name).read_bytes()
+        assert originals == {item.name: item.read_bytes() for item in releases.iterdir()}
         run("codesign", "--verify", "--deep", "--strict", bundle)
 
 
@@ -144,6 +148,7 @@ if __name__ == "__main__":
         build()
     elif sys.argv[1:] == ["test"]:
         test("success")
+        test("custom")
         test("rollback")
         print("PASS")
     else:

@@ -61,7 +61,7 @@ final class Updates {
 
 ## 发布格式
 
-GitHub 更新源读取 latest release 的 `update-darwin-<arch>.json`，按标签 `v<version>` 下载 `<product>-<version>-darwin-<arch>.zip`。ZIP 根目录必须包含 `<product>.app`。架构取 arm64 或 amd64。
+GitHub 更新源默认读取 latest release 的 `update-darwin-<arch>.json`，按标签 `v<version>` 下载 `<product>-<version>-darwin-<arch>.zip`。ZIP 根目录必须包含 `<product>.app`。架构取 arm64 或 amd64。
 
 描述文件的 `payload` 和 `signature` 都是 Base64 字符串。使用 Ed25519 签署原始 payload 字节。payload 为 JSON，包含字符串 version、build、os、arch，整数 minimumOS、bytes，以及 Base64 编码的 SHA256 digest。每个产品应使用独立密钥。私钥只用于发布签名。安装时还会校验应用代码签名和宿主身份。
 
@@ -70,6 +70,37 @@ GitHub 更新源读取 latest release 的 `update-darwin-<arch>.json`，按标�
 ```sh
 swift scripts/sign-macos-update.swift Sample-1.0.1-darwin-arm64.zip 1.0.1 2 arm64 update-darwin-arm64.json
 ```
+
+### 自定义发布命名
+
+以下配置适用于 v0.1.0 之后的本地源码。每个参数都可单独省略，也可以填写固定名称或模板。本地示例的 `directory` 为目录的文件 URL。
+
+```swift
+let github = GitHubReleaseSource(
+    repository: "owner/releases",
+    descriptor: "{product}-{arch}.json",
+    tag: "release-{version}-{build}",
+    archive: "{product}-{version}.zip"
+)
+
+let local = LocalDirectorySource(
+    directory: directory,
+    descriptor: "update.json",
+    archive: "{product}.zip"
+)
+```
+
+| 参数 | 默认值 | 可用占位符 |
+| --- | --- | --- |
+| `descriptor` | `update-{os}-{arch}.json` | `{product}`、`{os}`、`{arch}` |
+| `tag`（仅 GitHub） | `v{version}` | 全部五个 |
+| `archive` | `{product}-{version}-{os}-{arch}.zip` | 全部五个，含 `{version}` 和 `{build}` |
+
+以 Apple Silicon 上的 Sample 为例，GitHub 示例会先在最新 Release 查找 `Sample-arm64.json`。若验签后得到版本 1.0.1、构建号 2，则从标签 `release-1.0.1-2` 下载 `Sample-1.0.1.zip`。本地示例从同一目录读取 `update.json` 和 `Sample.zip`。两种 ZIP 内仍需包含 `Sample.app`。
+
+更新器自动传入宿主产品名。若直接获取 URL 且模板包含 `{product}`，请调用 `descriptorURL(product:)`。读取描述文件之后才知道版本号和构建号。生成 URL 时会拒绝未知或当前不可用的占位符、不配对的花括号、空名称及路径分隔符。标签必须是单段 Git 引用名。同一个 Release 有多个架构的资源时，建议使用 `{arch}` 区分。
+
+模板只改变查找规则。发布时应使用匹配的名称，并为仍在使用旧规则的客户端保留原下载路径。签名内容和本地缓存布局不变。已有自定义更新源仍可实现原来的 `descriptorURL()`。
 
 ## 进程协议与恢复
 
