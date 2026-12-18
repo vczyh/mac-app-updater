@@ -1,20 +1,26 @@
 # MacAppUpdater
 
-MacAppUpdater 为 macOS 15 及以上、可由当前用户写入的独立发行 App 提供签名 ZIP 更新。Swift Package 包含 `MacAppUpdater` 库和 `MacAppUpdaterHelper` 可执行文件，无第三方依赖。Helper 只在安装或恢复时启动，不注册登录项、LaunchAgent 或 LaunchDaemon。
+English · [简体中文](README.zh-CN.md)
 
-## 接入
+MacAppUpdater delivers signed ZIP updates to independently distributed apps on macOS 15 and later. The Swift package includes the `MacAppUpdater` library and a one-shot `MacAppUpdaterHelper` executable. It has no third-party dependencies. The helper runs only during installation or recovery and never registers a login item, LaunchAgent, or LaunchDaemon.
 
-在宿主的 Package.swift 中添加依赖 `.package(url: "https://github.com/vczyh/mac-app-updater.git", from: "0.1.0")`，并在 App target 依赖中添加 `.product(name: "MacAppUpdater", package: "mac-app-updater")`。在 Info.plist 配置以下字段。
+Try [MacAppUpdaterLab](Examples/MacAppUpdaterLab/README.md) to test installation and rollback with a temporary signing key. The app must be writable by the current user and on the same file system as the update storage directory.
 
-| 字段 | 用途 |
+## Integrate the package
+
+In the host's `Package.swift`, add `.package(url: "https://github.com/vczyh/mac-app-updater.git", from: "0.1.0")` to the package dependencies and `.product(name: "MacAppUpdater", package: "mac-app-updater")` to the app target's dependencies.
+
+Configure the host's `Info.plist`.
+
+| Key | Value |
 | --- | --- |
-| MacAppUpdaterPublicKey | 必需。Base64 编码的 32 字节 Ed25519 公钥，缺失时关闭在线更新 |
-| MacAppUpdaterProductName | 默认使用 CFBundleName，再回退到 CFBundleExecutable。决定 ZIP 文件名和包内的 .app 目录名 |
-| MacAppUpdaterStorageName | 默认使用 CFBundleIdentifier。升级数据位于当前用户 Application Support 下的该目录内的 Updates 子目录 |
-| MacAppUpdaterRequiredFiles | 可选字符串数组。相对于 .app 的额外必需文件路径 |
-| MacAppUpdaterRequiredExecutables | 可选字符串数组。相对于 .app 的额外可执行文件路径 |
+| MacAppUpdaterPublicKey | Required. Base64 encoding of the raw 32-byte Ed25519 public key. Updates are disabled if the key is missing. |
+| MacAppUpdaterProductName | Product name used for the ZIP and the .app inside it. Defaults to CFBundleName, then CFBundleExecutable. |
+| MacAppUpdaterStorageName | Folder under the user's Application Support directory. Defaults to CFBundleIdentifier. Updates go in its Updates subdirectory. |
+| MacAppUpdaterRequiredFiles | Optional array of required file paths relative to the app bundle. |
+| MacAppUpdaterRequiredExecutables | Optional array of required executable paths relative to the app bundle. |
 
-保持 Bundle ID、可执行文件名、产品名、存储名和更新公钥跨版本一致。把 Helper 放入 App 并在签名宿主前单独签名。以下命令从仓库根目录执行，APP 指向已经构建的 .app。
+Keep the bundle ID, executable name, product name, storage name, and update public key stable across releases. Build and sign the helper before signing the host. Run these commands from the host Swift package root with `APP` set to the built .app path and `IDENTITY` set to the code signing identity.
 
 ```bash
 swift package resolve
@@ -26,7 +32,7 @@ cp "$bin/MacAppUpdaterHelper" "$APP/Contents/Helpers/"
 codesign --force --sign "$IDENTITY" "$APP/Contents/Helpers/MacAppUpdaterHelper"
 ```
 
-在入口尽早调用 `AppUpdater.prepareForLaunch()`，确保从 Helper 接收的专用 FD 不会被后续 exec 继承。普通启动时此调用不操作任何 FD。为每个进程保留一个更新管理器，在主窗口的启动任务中调用一次 `start()`。
+Call `AppUpdater.prepareForLaunch()` before spawning any child processes. It prevents them from inheriting the helper socket and leaves file descriptors alone on ordinary launches. Keep one updater per process and call `start()` once from the main window's startup task.
 
 ```swift
 import MacAppUpdater
@@ -37,7 +43,7 @@ final class Updates {
 
     func start() async {
         guard await updater.start() else { return }
-        // 此处再开始依赖安装结果的工作。
+        // Start services that depend on the installation result here.
     }
 
     func check() { updater.check() }
@@ -48,40 +54,48 @@ final class Updates {
 }
 ```
 
-管理器支持 Observation。界面读取 `action`、`busy`、`status`、`downloadedBytes`、`totalBytes`、`lastChecked` 和 `automatic`。用户分别确认下载和重启，下载时可以调用 `cancelDownload()`。自动检查默认每 24 小时执行一次。可自行实现 `UpdateSource`，提供 HTTPS 描述文件和下载 URL。
+Use Swift Observation to display `action`, `busy`, `status`, `downloadedBytes`, `totalBytes`, `lastChecked`, and `automatic`. Ask the user to confirm each action separately before downloading or restarting. Call `cancelDownload()` to cancel a transfer. Automatic checks run every 24 hours by default. A custom `UpdateSource` can supply HTTPS URLs for the descriptor and archive.
 
-- `beforeInstall` 可检查未保存工作并取消本次安装。
-- `prepareForReadiness` 等待宿主的关键初始化。`isReady` 在主线程上确认就绪，默认要求存在可见主窗口。菜单栏应用应提供自己的判断。
-- `afterInstall` 在提交后执行，可抛错并重试。通过 `needsRepair`、`confirmRepair` 和 `didRepair` 接入修复逻辑。
-- `onRollback` 可替代默认回滚提示。首次迁移自直接启动新版的旧升级器时，用 `legacyArgument` 指定旧版参数前缀。旧版事务缺少 phase，只有启动参数与事务 UUID 匹配时才继续安装。
+- Return false from `beforeInstall` to cancel installation, for example if the user has unsaved changes.
+- Wait for critical initialization in `prepareForReadiness`. The main thread checks `isReady`, which defaults to requiring a visible main window. Menu bar apps should supply their own check.
+- Run post-commit work in `afterInstall`. If it throws, the user can retry. Use `needsRepair`, `confirmRepair`, and `didRepair` to integrate recovery.
+- Set `onRollback` to replace the default rollback alert. When migrating from an updater that launched the replacement directly, set `legacyArgument` to its launch argument prefix. Legacy transactions without a phase resume only when the argument matches the transaction UUID.
 
-## 发布格式
+## Publish a release
 
-GitHub 更新源读取 latest release 的 `update-darwin-<arch>.json`，按标签 `v<version>` 下载 `<product>-<version>-darwin-<arch>.zip`。ZIP 根目录必须包含 `<product>.app`。架构取 arm64 或 amd64。
+The GitHub source reads `update-darwin-<arch>.json` from the latest release and fetches `<product>-<version>-darwin-<arch>.zip` from tag `v<version>`. Place `<product>.app` at the root of the ZIP. Use `arm64` or `amd64` for the architecture.
 
-描述文件的 `payload` 和 `signature` 都是 Base64 字符串。使用 Ed25519 签署原始 payload 字节。payload 为 JSON，包含字符串 version、build、os、arch，整数 minimumOS、bytes，以及 Base64 编码的 SHA256 digest。每个产品应使用独立密钥。私钥只用于发布签名。安装时还会校验应用代码签名和宿主身份。
+The descriptor contains Base64 strings named `payload` and `signature`. Sign the original payload bytes with Ed25519. The JSON payload contains strings `version`, `build`, `os`, and `arch`, integers `minimumOS` and `bytes`, and a Base64 SHA-256 `digest`. Use a separate key pair per product. Installation also checks the app's code signature and identity.
 
-## 进程协议与恢复
+The [signing script](scripts/sign-macos-update.swift) reads matching `APP_UPDATE_PRIVATE_KEY` and `APP_UPDATE_PUBLIC_KEY` environment variables, each a Base64-encoded raw 32-byte key. Provide the private key only during signing. For Sample 1.0.1 build 2 on Apple silicon, run this command from the framework repository root and upload the ZIP and JSON to release `v1.0.1`.
 
-旧 App 和 Helper、Helper 和新版 App 各使用一对匿名 Unix 流套接字。posix_spawn 将子进程端映射到 FD 3，正常保留标准流。协议使用换行分帧的 JSON，单帧上限 8192 字节，协议版本与 App 版本独立。每条消息都携带事务 UUID。
+```sh
+swift scripts/sign-macos-update.swift Sample-1.0.1-darwin-arm64.zip 1.0.1 2 arm64 update-darwin-arm64.json
+```
 
-1. 旧 App 发送 install 或 recover。Helper 持有升级锁，完成准备后发送 prepared。收到 proceed 且旧进程退出后才交换目录。
-2. Helper 通过 kqueue 监控退出。新版存活 5 秒后发送 probe，主线程就绪后回送带 PID、版本和构建号的 ready。启动确认限时 30 秒。
-3. Helper 先将事务原子写为 committed，再发送同名通知并退出。若通知丢失，新 App 可从事务文件确认提交结果。启动失败会尝试停止该子进程、验证并恢复旧 App，记录失败构建。
-4. 临时通信无需信号文件。下载包、锁、升级事务、失败记录和未完成的备份存于磁盘。如果断电且新版完全无法执行，需要手动恢复旧应用。
+## Launch checks and recovery
 
-## 测试
+The old app and helper share one anonymous Unix socket pair. The helper and replacement share another. `posix_spawn` maps the child's socket to FD 3 and preserves standard streams. Messages use newline-delimited JSON with an 8192-byte frame limit, a transaction UUID, and a protocol version independent of the app version.
 
-`swift test` 覆盖独立模块。可在仓库根目录运行以下命令，使用不依赖宿主服务的 [TestHost](Examples/TestHost/UpdateApp.swift) 做隔离升级测试。
+1. The old app sends `install` or `recover`. The helper acquires the update lock, prepares the installation, and sends `prepared`. It swaps directories only after receiving `proceed` and observing the old process exit.
+2. The helper monitors exits with kqueue. After five seconds it sends `probe`. When the main thread is ready, the replacement sends `ready` with its PID, version, and build. The total launch deadline is 30 seconds.
+3. The helper atomically records `committed`, sends the notification, and exits. The replacement can consult the journal if the notification is lost. On launch failure the helper attempts to stop the child, verify and restore the previous app, and record the failed build.
+4. The download, lock, journal, failure record, and any outstanding backup live on disk. Signaling uses the sockets. If power is lost and the new app cannot run at all, manual recovery may be necessary.
+
+After rollback, automatic checks skip the failed version and build pair. A manual check lets the user retry. A newer build of the same version remains eligible. Rollback restores only the app bundle. The host is responsible for keeping user data compatible.
+
+## Run tests
+
+Run `swift test` for unit tests. From the repository root, use [TestHost](Examples/TestHost/UpdateApp.swift) to exercise isolated upgrades without host services.
 
 ```bash
 swift build --product MacAppUpdaterHelper
 python3 scripts/test_macos_updater.py .build/debug/MacAppUpdaterHelper
 ```
 
-## 本地目录测试
+## Test a local directory
 
-[MacAppUpdaterLab](Examples/MacAppUpdaterLab) 直接依赖本地源码。修改框架后，执行以下命令重建测试 App 和签名更新包。自动测试在临时目录启动真实 GUI，覆盖成功和回滚。也可以打开 dist 中的 App 手动操作。
+[MacAppUpdaterLab](Examples/MacAppUpdaterLab/README.md) uses the local package. Rebuild the app and its signed update after editing the framework. The automated test launches real GUI apps in temporary directories and covers installation and rollback. Open the app in dist for manual testing.
 
 ```sh
 cd Examples/MacAppUpdaterLab
@@ -90,8 +104,7 @@ python3 lab.py test
 open dist/MacAppUpdaterLab.app
 ```
 
-宿主可按以下方式指定本地更新源。
-
+To use the same source in your own app, point the updater at a directory alongside the app bundle.
 
 ```swift
 let directory = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("Releases")
@@ -99,4 +112,4 @@ let updater = AppUpdater(source: LocalDirectorySource(directory: directory))
 updater.automatic = false
 ```
 
-在同一个目录放置签名描述文件和 ZIP。例如在 Apple Silicon 上，Sample 1.0.1 对应 `update-darwin-arm64.json` 和 `Sample-1.0.1-darwin-arm64.zip`。Intel 对应的架构名是 `amd64`。文件名可用 `AppRelease.descriptorFilename` 和 `release.filename(product:)` 获取。使用普通文件，描述文件最大 1 MiB。下载操作直接把本地 ZIP 复制到暂存区并校验，保留源文件。公钥、版本、平台、摘要和安装检查与在线更新一致，其他更新源仍需 HTTPS。
+Place the signed descriptor and ZIP together. Sample 1.0.1 on Apple silicon uses `update-darwin-arm64.json` and `Sample-1.0.1-darwin-arm64.zip`. Use `amd64` for Intel. Obtain names with `AppRelease.descriptorFilename` and `release.filename(product:)`. Use regular files and keep the descriptor at or below 1 MiB. The updater copies the ZIP into staging and leaves the original intact. Local updates use the same signing, version, platform, digest, and installation checks as online updates. Other sources require HTTPS.

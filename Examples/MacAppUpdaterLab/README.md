@@ -1,19 +1,23 @@
 # MacAppUpdaterLab
 
-需要 macOS 15+、Swift 6、Python 3，使用仓库根目录的本地 Swift 包。先退出正在运行的 MacAppUpdaterLab，然后执行以下命令。
+English · [简体中文](README.zh-CN.md)
+
+Use this sample app to test changes to the Swift package at the repository root. You need macOS 15 or later, Swift 6, and Python 3. Quit any running copy of MacAppUpdaterLab, then run these commands from `Examples/MacAppUpdaterLab`.
 
 ```sh
 python3 lab.py build
 open dist/MacAppUpdaterLab.app
 ```
 
-构建会重置 dist 中的测试 App 为 1.0.0 (1)，在同级 Releases 生成 1.0.1 (2) 的 ZIP 和签名描述文件。选择“检查更新”、下载、重启安装。要验证回滚，在重启安装之前勾选模拟启动失败。回滚后可手动检查并确认重试。请将 App 和 Releases 保持在同一可写目录中。只使用本机 ad hoc 代码签名。
+Each build resets the app in `dist` to 1.0.0 (1) and creates a signed descriptor and ZIP for 1.0.1 (2) in the adjacent `Releases` directory. Keep the app and that directory together in a writable folder. The app uses local ad hoc code signing.
 
-`python3 lab.py test` 使用已构建的 dist 和两个临时主目录运行真实 App，分别验证正常安装和新版提前退出后的回滚、失败版本抑制、安装事务清理和源文件完整性。运行测试前请确保 dist 内仍为初始版本。测试不连接 Aelo。
+Select **检查更新** (Check for updates), download the update, and restart to install it. To test rollback, enable **模拟新版启动失败** (Simulate launch failure) before restarting. After rollback, check manually and confirm a retry.
 
-## 固定测试签名密钥
+Run `python3 lab.py test` with the original 1.0.0 app in `dist`. Rebuild first if you already upgraded it. The test launches the app in two temporary home directories and checks successful installation, rollback after early exit, suppression of the failed build, transaction cleanup, and source file integrity. It requires no online service.
 
-默认每次 build 生成临时 Ed25519 密钥。要在多次构建之间保留密钥，可以在项目外生成一次测试私钥，文件权限 0600，已有文件不会被覆盖。
+## Reuse a test signing key
+
+By default, each build generates a temporary Ed25519 key pair. To reuse a key across builds, generate a test key outside the repository once. The script uses file mode 0600 and refuses to overwrite an existing file.
 
 ```sh
 python3 lab.py keygen "$HOME/.updaterlab-test.key"
@@ -21,4 +25,6 @@ export LAB_SIGNING_KEY_FILE="$HOME/.updaterlab-test.key"
 python3 lab.py build
 ```
 
-后续在新终端重新 export 该路径。密钥文件内容为 Base64 编码的 32 字节原始私钥。构建时自动派生公钥并写入两个版本的 MacAppUpdaterPublicKey，私钥不会打包。不要使用生产密钥。固定密钥也会保留相同的更新存储目录，便于复现失败版本抑制。取消固定可执行 `unset LAB_SIGNING_KEY_FILE`，再重新构建。
+Repeat the export in each new shell. The file contains a Base64-encoded raw 32-byte private key. The build derives the public key and embeds it in both versions under `MacAppUpdaterPublicKey`. The private key stays outside the bundle. Never use a production key for this test.
+
+Reusing the key also keeps the same update storage directory, which helps reproduce failed-build suppression. Run `unset LAB_SIGNING_KEY_FILE` and rebuild to return to temporary keys.
