@@ -1,0 +1,102 @@
+# MacAppUpdater
+
+MacAppUpdater 为 macOS 15 及以上、可由当前用户写入的独立发行 App 提供签名 ZIP 更新。Swift Package 包含 `MacAppUpdater` 库和 `MacAppUpdaterHelper` 可执行文件，无第三方依赖。Helper 只在安装或恢复时启动，不注册登录项、LaunchAgent 或 LaunchDaemon。
+
+## 接入
+
+在宿主的 Package.swift 中添加依赖 `.package(url: "https://github.com/vczyh/mac-app-updater.git", from: "0.1.0")`，并在 App target 依赖中添加 `.product(name: "MacAppUpdater", package: "mac-app-updater")`。在 Info.plist 配置以下字段。
+
+| 字段 | 用途 |
+| --- | --- |
+| MacAppUpdaterPublicKey | 必需。Base64 编码的 32 字节 Ed25519 公钥，缺失时关闭在线更新 |
+| MacAppUpdaterProductName | 默认使用 CFBundleName，再回退到 CFBundleExecutable。决定 ZIP 文件名和包内的 .app 目录名 |
+| MacAppUpdaterStorageName | 默认使用 CFBundleIdentifier。升级数据位于当前用户 Application Support 下的该目录内的 Updates 子目录 |
+| MacAppUpdaterRequiredFiles | 可选字符串数组。相对于 .app 的额外必需文件路径 |
+| MacAppUpdaterRequiredExecutables | 可选字符串数组。相对于 .app 的额外可执行文件路径 |
+
+保持 Bundle ID、可执行文件名、产品名、存储名和更新公钥跨版本一致。把 Helper 放入 App 并在签名宿主前单独签名。以下命令从仓库根目录执行，APP 指向已经构建的 .app。
+
+```bash
+swift package resolve
+pkg=.build/checkouts/mac-app-updater
+swift build --package-path "$pkg" -c release --product MacAppUpdaterHelper
+bin=$(swift build --package-path "$pkg" -c release --show-bin-path)
+mkdir -p "$APP/Contents/Helpers"
+cp "$bin/MacAppUpdaterHelper" "$APP/Contents/Helpers/"
+codesign --force --sign "$IDENTITY" "$APP/Contents/Helpers/MacAppUpdaterHelper"
+```
+
+在入口尽早调用 `AppUpdater.prepareForLaunch()`，确保从 Helper 接收的专用 FD 不会被后续 exec 继承。普通启动时此调用不操作任何 FD。为每个进程保留一个更新管理器，在主窗口的启动任务中调用一次 `start()`。
+
+```swift
+import MacAppUpdater
+
+@MainActor
+final class Updates {
+    let updater = AppUpdater(source: GitHubReleaseSource(repository: "owner/releases"))
+
+    func start() async {
+        guard await updater.start() else { return }
+        // 此处再开始依赖安装结果的工作。
+    }
+
+    func check() { updater.check() }
+
+    func performCurrentAction() {
+        if let action = updater.action { updater.perform(action) }
+    }
+}
+```
+
+管理器支持 Observation。界面读取 `action`、`busy`、`status`、`downloadedBytes`、`totalBytes`、`lastChecked` 和 `automatic`。用户分别确认下载和重启，下载时可以调用 `cancelDownload()`。自动检查默认每 24 小时执行一次。可自行实现 `UpdateSource`，提供 HTTPS 描述文件和下载 URL。
+
+- `beforeInstall` 可检查未保存工作并取消本次安装。
+- `prepareForReadiness` 等待宿主的关键初始化。`isReady` 在主线程上确认就绪，默认要求存在可见主窗口。菜单栏应用应提供自己的判断。
+- `afterInstall` 在提交后执行，可抛错并重试。通过 `needsRepair`、`confirmRepair` 和 `didRepair` 接入修复逻辑。
+- `onRollback` 可替代默认回滚提示。首次迁移自直接启动新版的旧升级器时，用 `legacyArgument` 指定旧版参数前缀。旧版事务缺少 phase，只有启动参数与事务 UUID 匹配时才继续安装。
+
+## 发布格式
+
+GitHub 更新源读取 latest release 的 `update-darwin-<arch>.json`，按标签 `v<version>` 下载 `<product>-<version>-darwin-<arch>.zip`。ZIP 根目录必须包含 `<product>.app`。架构取 arm64 或 amd64。
+
+描述文件的 `payload` 和 `signature` 都是 Base64 字符串。使用 Ed25519 签署原始 payload 字节。payload 为 JSON，包含字符串 version、build、os、arch，整数 minimumOS、bytes，以及 Base64 编码的 SHA256 digest。每个产品应使用独立密钥。私钥只用于发布签名。安装时还会校验应用代码签名和宿主身份。
+
+## 进程协议与恢复
+
+旧 App 和 Helper、Helper 和新版 App 各使用一对匿名 Unix 流套接字。posix_spawn 将子进程端映射到 FD 3，正常保留标准流。协议使用换行分帧的 JSON，单帧上限 8192 字节，协议版本与 App 版本独立。每条消息都携带事务 UUID。
+
+1. 旧 App 发送 install 或 recover。Helper 持有升级锁，完成准备后发送 prepared。收到 proceed 且旧进程退出后才交换目录。
+2. Helper 通过 kqueue 监控退出。新版存活 5 秒后发送 probe，主线程就绪后回送带 PID、版本和构建号的 ready。启动确认限时 30 秒。
+3. Helper 先将事务原子写为 committed，再发送同名通知并退出。若通知丢失，新 App 可从事务文件确认提交结果。启动失败会尝试停止该子进程、验证并恢复旧 App，记录失败构建。
+4. 临时通信无需信号文件。下载包、锁、升级事务、失败记录和未完成的备份存于磁盘。如果断电且新版完全无法执行，需要手动恢复旧应用。
+
+## 测试
+
+`swift test` 覆盖独立模块。可在仓库根目录运行以下命令，使用不依赖宿主服务的 [TestHost](Examples/TestHost/UpdateApp.swift) 做隔离升级测试。
+
+```bash
+swift build --product MacAppUpdaterHelper
+python3 scripts/test_macos_updater.py .build/debug/MacAppUpdaterHelper
+```
+
+## 本地目录测试
+
+[MacAppUpdaterLab](Examples/MacAppUpdaterLab) 直接依赖本地源码。修改框架后，执行以下命令重建测试 App 和签名更新包。自动测试在临时目录启动真实 GUI，覆盖成功和回滚。也可以打开 dist 中的 App 手动操作。
+
+```sh
+cd Examples/MacAppUpdaterLab
+python3 lab.py build
+python3 lab.py test
+open dist/MacAppUpdaterLab.app
+```
+
+宿主可按以下方式指定本地更新源。
+
+
+```swift
+let directory = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("Releases")
+let updater = AppUpdater(source: LocalDirectorySource(directory: directory))
+updater.automatic = false
+```
+
+在同一个目录放置签名描述文件和 ZIP。例如在 Apple Silicon 上，Sample 1.0.1 对应 `update-darwin-arm64.json` 和 `Sample-1.0.1-darwin-arm64.zip`。Intel 对应的架构名是 `amd64`。文件名可用 `AppRelease.descriptorFilename` 和 `release.filename(product:)` 获取。使用普通文件，描述文件最大 1 MiB。下载操作直接把本地 ZIP 复制到暂存区并校验，保留源文件。公钥、版本、平台、摘要和安装检查与在线更新一致，其他更新源仍需 HTTPS。
